@@ -14,7 +14,7 @@ The [RDNA optimization](https://github.com/ggml-org/llama.cpp/pull/34153) is alr
 
 ## End-to-end performance
 
-With 4096 tokens already in cache, pp2048 rose from **603.93 to 905.44 tokens/s** on Qwen2.5 3B Q4_K_M and from **545.89 to 1180.80 tokens/s** on Qwen3 0.6B Q8_0. Both stock and candidate had FA enabled. Disabling FA gave higher prefill rates on both models. The patch does not change the decode dispatch.
+With 4096 tokens already in cache, Qwen2.5 3B Q4_K_M gained **44.9%** on pp2048 in the independent repeat and **49.9%** in the initial ABBA run. Qwen3 0.6B Q8_0 gained **116.3%** in its ABBA run. Both stock and candidate had FA enabled. Disabling FA gave higher prefill rates on both models. The patch does not change the decode dispatch.
 
 | Model | Depth | Task | Stock FA | Staged FA | Change | FA off |
 | --- | ---: | --- | ---: | ---: | ---: | ---: |
@@ -31,7 +31,11 @@ With 4096 tokens already in cache, pp2048 rose from **603.93 to 905.44 tokens/s*
 | Qwen3 0.6B | 4096 | pp2048 | 545.89 | 1180.80 | +116.3% | 2461.31 |
 | Qwen3 0.6B | 4096 | tg128 | 170.79 | 170.49 | -0.2% | 141.15 |
 
-The table uses tokens/s. Each FA-on entry averages six timed samples across two processes in ABBA order. FA off is a separate three-sample reference. No power or clock lock was applied. The Qwen2.5 stock pp2048 process means at depth 4096 were 584.34 and 623.52, compared with 897.76 and 913.12 for the candidate. The spread matters when interpreting the percentage.
+The table shows the initial ABBA results in tokens/s. Each FA-on entry averages six timed samples across two processes in ABBA order. FA off is a separate three-sample reference. No power or clock lock was applied. The Qwen2.5 stock pp2048 process means at depth 4096 were 584.34 and 623.52, compared with 897.76 and 913.12 for the candidate. The spread matters when interpreting the percentage.
+
+An independent Qwen2.5 repeat at depth 4096 with only pp2048, five samples per process and reversed order (BAAB), measured **625.43 to 906.37 tokens/s (+44.9%)**. It is reported separately to avoid selecting one run or mixing different benchmark schedules.
+
+For a single 8192-token prompt starting from an empty cache, the independent ABBA runs measured 738.38 to 1005.26 tokens/s (+36.1%) on Qwen2.5 and 729.53 to 1435.92 (+96.8%) on Qwen3. See the [confirmation samples](a770-fa/confirmation.csv).
 
 For pp512, the 1024-depth case ends at KV 1536 and stays on the original path. The 1536-depth case is the first one that reaches the threshold.
 
@@ -64,6 +68,23 @@ The added backend case passed against the CPU with the Khronos validation layer 
 
 File comparisons covered Qwen2.5 on the mixed fixture (2303 predictions) and WikiText-2 (8188 predictions), and Qwen3 on WikiText-2 (8188 predictions). All three pairs from the two clean builds matched byte for byte, covering **18,679 predictions** at the tool's 16-bit log-probability encoding. The [file sizes and SHA-256 values](a770-fa/distributions.csv) describe the saved files. Raw float logits were not compared byte for byte.
 
+The candidate passed all **6,421 supported FLASH_ATTN_EXT cases** against CPU on Vulkan0 with zero Vulkan validation errors. The same 14 unsupported cases were present in both stock and candidate inventories. They are excluded from the pass count. An expanded set of 53 directed checks passed separately on each release Vulkan library, including non-aligned lengths, smaller and larger row counts, mask variants and two K/V head counts.
+
+## Where the guard matters
+
+The [paired operator grid](a770-fa/guard-grid.csv) used the same expanded backend test executable twice, swapping only the compiled Vulkan library between the stock and candidate versions. All 13 eligible shapes took less time in this pass, with a median reduction of 34.65%. The 25 control shapes had a median change of -0.21%, ranging from -5.55% to +19.10%. These are one-process operator measurements, so isolated differences on paths with identical code should be treated cautiously. Most importantly, the unmasked 4608 case stayed close to its stock timing, unlike unconditional staging in the diagnostic run.
+
+| KV heads | Rows | KV | Mask | Stock, ms | Staged build, ms |
+| ---: | ---: | ---: | --- | ---: | ---: |
+| 2 | 512 | 4608 | no | 5.36 | 5.35 |
+| 2 | 256 | 4608 | yes | 10.02 | 10.79 |
+| 2 | 512 | 1536 | yes | 4.01 | 3.98 |
+| 2 | 512 | 2048 | yes | 5.66 | 4.08 |
+| 8 | 512 | 2048 | yes | 5.10 | 4.58 |
+| 2 | 512 | 4608 | yes | 15.16 | 9.23 |
+| 8 | 512 | 4608 | yes | 24.82 | 10.75 |
+| 2 | 512 | 16384 | yes | 98.62 | 41.53 |
+
 ## Trying the patch
 
 Use a clean checkout of [llama.cpp at cc69a1f76](https://github.com/ggml-org/llama.cpp/commit/cc69a1f76b9990880a6cd7e06e0390260d1f74ab). With the two repositories side by side, run these commands in the llama.cpp checkout. The mail patch preserves the original author when applied with Git.
@@ -73,6 +94,6 @@ git apply --check ../vk-evolve/results/llama-flash-attn-a770.patch
 git am ../vk-evolve/results/llama-flash-attn-a770.patch
 ```
 
-Both the candidate and the separate diagnostic diff also passed `git apply --check` at [3d8048713](https://github.com/ggml-org/llama.cpp/commit/3d80487134e57d43338150e25b7e2a477cca34cb). The measurements use the pinned earlier revision.
+Both the candidate and the separate diagnostic diff also passed `git apply --check` at [24cb04996](https://github.com/ggml-org/llama.cpp/commit/24cb0499694fbd7ebcbb48fc1e3e45ed79ee273b). The measurements use the pinned earlier revision.
 
 [Reproduction notes](a770-fa/README.md) cover builds, model hashes, the separate diagnostic checkout, CPU comparisons and Vulkan validation. Codex assisted with implementation, testing on the A770 and reporting.

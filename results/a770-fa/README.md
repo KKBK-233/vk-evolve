@@ -84,3 +84,39 @@ $env:GGML_VK_PERF_LOGGER = '1'
 ```
 
 For the [distribution comparisons](quality.csv), clear the scope, trace and timing variables. Use the perplexity command above to write a reference, then repeat with `--kl-divergence` and the same reference file. The `synth` and `wiki4` groups use stock Vulkan FA as the reference. The `cpu46` group uses the mixed fixture with `-ngl 0 -fa off --device none --no-op-offload` for the reference, then Vulkan for each comparison. `off` means Vulkan without FA. Use `ARC_TEST_POSITIONS=1` to record individual KL values above 0.001. Positions are zero-based within each window. Compare each mode with its own reference self-check where available, since the reference format has finite precision.
+
+## Independent repetitions
+
+[Additional timings](confirmation.csv) are separate from the original ABBA table. Run the pp2048 command with the Qwen2.5 model in candidate, stock, stock, candidate order. Run the pp8192 command once per process in stock, candidate, candidate, stock order with each model.
+
+```powershell
+.\build\bin\llama-bench.exe -m $model -fa 1 -p 2048 -n 0 -d 4096 -b 2048 -ub 512 -r 5 --delay 1 -o json
+.\build\bin\llama-bench.exe -m $model -fa 1 -p 8192 -n 0 -d 0 -b 2048 -ub 512 -r 3 --delay 1 -o json
+```
+
+## Verification details
+
+The [checks](checks.csv) distinguish three groups.
+
+- `guard-*` used the diagnostic build with the expanded correctness cases. Base and both used the default scope. Stage and tile used `ARC_TEST_SCOPE=aligned`.
+- `fin-*` used the clean candidate. The small check selects the added 4608 case. The full run uses the entire FLASH_ATTN_EXT suite and reports the CPU comparisons.
+- `actual-*` used the expanded backend test executable with each clean Vulkan DLL. The same two libraries produced the [guard measurements](guard-grid.csv). Only the Vulkan DLL differed between the two test directories.
+
+For the last group, build a third copy with just the expanded `attention.cpp` cases from the diagnostic diff. The release host implementation never sees diagnostic switches. Use the matching build options and source revision. Copy the resulting test directory twice, then place the clean stock and clean candidate `ggml-vulkan.dll` in their respective copies.
+
+```powershell
+git apply --include=tests/test-backend-ops/attention.cpp ../vk-evolve/results/a770-fa/diagnostic.patch
+```
+
+To run the 53 directed checks with the validation settings from the clean A/B section, use this filter. To run the separate 38-shape performance pass in each directory, use the earlier `perf` command with `$shape` and no validation overrides.
+
+```powershell
+$cases = 'hsk=128,hsv=128,nh=(2,nr23=\[8,1\]|8,nr23=\[2,1\]),kv=[0-9]+,nb=512,|hsk=128,hsv=128,nh=2,nr23=\[8,1\],kv=4608,nb=(1|64|128|256|384|511|513|1024),'
+.\build\bin\test-backend-ops.exe test -b Vulkan0 -o FLASH_ATTN_EXT -p $cases
+```
+
+The support check is separate from execution. Compare its `supported` column with the actual test outcomes before counting passes.
+
+```powershell
+.\build\bin\test-backend-ops.exe support -b Vulkan0 -o FLASH_ATTN_EXT --output csv
+```
